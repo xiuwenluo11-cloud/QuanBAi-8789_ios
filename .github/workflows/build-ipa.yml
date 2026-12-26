@@ -1,0 +1,73 @@
+name: Build QuantAI 8789 IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore:
+      - ipa-latest
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned Release app
+        run: |
+          xcodebuild -project QuantAI8789.xcodeproj -scheme QuantAI8789 -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/QuantAI8789.app"
+          test -d "$APP_PATH"
+          rm -rf Payload QuantAISwarm.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/QuantAI8789.app
+          codesign --force --sign - --timestamp=none Payload/QuantAI8789.app || true
+          zip -qry QuantAISwarm.ipa Payload
+
+      - name: Inspect IPA
+        run: |
+          ls -la
+          shasum -a 256 QuantAISwarm.ipa
+          plutil -p Payload/QuantAI8789.app/Info.plist
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuantAISwarm8789-ipa
+          path: QuantAISwarm.ipa
+          if-no-files-found: error
+
+      - name: Publish IPA to ipa-latest
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          STAGE="$(mktemp -d)"
+          mkdir -p "$STAGE/dist"
+          cp QuantAISwarm.ipa "$STAGE/dist/QuantAISwarm.ipa"
+          cp QuantAI8789/AppIcon1024x1024.png "$STAGE/dist/icon.png"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout --orphan ipa-latest-publish
+          git reset
+          rm -rf ./*
+          mkdir -p dist
+          cp "$STAGE/dist/QuantAISwarm.ipa" dist/QuantAISwarm.ipa
+          cp "$STAGE/dist/icon.png" dist/icon.png
+          git add -f dist/QuantAISwarm.ipa dist/icon.png
+          git commit -m "Publish QuantAISwarm.ipa"
+          git push --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:ipa-latest
